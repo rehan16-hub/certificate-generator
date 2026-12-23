@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Certificate Login</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f2f2f2; color: #222; }
+    main { max-width: 900px; margin: 0 auto; padding: 24px; }
+    h1 { font-size: 22px; margin: 0 0 16px; }
+    form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    input { flex: 1; min-width: 220px; padding: 10px; font-size: 16px; border: 1px solid #aaa; border-radius: 4px; text-transform: uppercase; }
+    button { padding: 10px 14px; font-size: 15px; border: 0; border-radius: 4px; background: #1e3a8a; color: #fff; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .error { color: #b00020; min-height: 20px; margin: 0 0 12px; }
+    .downloads button { margin: 8px 8px 0 0; background: #b08d57; }
+    .logout { background: #555; margin: 0 0 12px; }
+    canvas { width: 100%; height: auto; border: 1px solid #ccc; background: #fff; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <section id="login">
+      <h1>Student Login</h1>
+      <p>Type your name exactly as it is in the attendance list.</p>
+      <form id="form">
+        <input id="name" placeholder="Your name" maxlength="60" required autocomplete="off">
+        <button type="submit" id="loginBtn">Login</button>
+      </form>
+      <p class="error" id="error"></p>
+    </section>
+
+    <section id="certificate" class="hidden">
+      <h1>Certificate of Completion</h1>
+      <button class="logout" id="logout">Logout</button>
+      <canvas id="cv" width="1600" height="1131"></canvas>
+      <div class="downloads">
+        <button data-fmt="png">Download PNG</button>
+        <button data-fmt="jpg">Download JPG</button>
+        <button data-fmt="webp">Download WEBP</button>
+        <button data-fmt="pdf">Download PDF</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const cv = document.getElementById('cv');
+    const ctx = cv.getContext('2d');
+    const form = document.getElementById('form');
+    const input = document.getElementById('name');
+    const errorBox = document.getElementById('error');
+    const loginBtn = document.getElementById('loginBtn');
+    const loginSection = document.getElementById('login');
+    const certSection = document.getElementById('certificate');
+    const tpl = new Image();
+    let studentName = '';
+
+    // Layout values for the 1600 x 1131 template.
+    const NAME_BASELINE = 595;   // y of the text line above the black rule
+    const NAME_MAX_WIDTH = 1000;
+    const NAME_COLOR = '#B08D57';
+    const NAME_FONT = '"Times New Roman", Times, Georgia, serif';
+
+    function drawCertificate(name) {
+      const W = cv.width;
+      const H = cv.height;
+      const s = W / 1600;
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(tpl, 0, 0, W, H);
+
+      let size = 92 * s;
+      ctx.font = `${size}px ${NAME_FONT}`;
+      while (ctx.measureText(name).width > NAME_MAX_WIDTH * s && size > 30) {
+        size -= 2;
+        ctx.font = `${size}px ${NAME_FONT}`;
+      }
+      ctx.fillStyle = NAME_COLOR;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(name, W / 2, NAME_BASELINE * s);
+    }
+
+    tpl.onload = () => {
+      cv.width = tpl.naturalWidth;
+      cv.height = tpl.naturalHeight;
+    };
+    tpl.src = 'template.webp';
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorBox.textContent = '';
+      loginBtn.disabled = true;
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: input.value }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          errorBox.textContent = data.error || 'Login failed.';
+          return;
+        }
+        studentName = data.name;
+        showCertificate();
+      } catch (err) {
+        errorBox.textContent = 'Could not reach the server. Try again.';
+      } finally {
+        loginBtn.disabled = false;
+      }
+    });
+
+    function showCertificate() {
+      loginSection.classList.add('hidden');
+      certSection.classList.remove('hidden');
+      if (tpl.complete && tpl.naturalWidth) {
+        drawCertificate(studentName);
+      } else {
+        tpl.addEventListener('load', () => drawCertificate(studentName), { once: true });
+      }
+    }
+
+    document.getElementById('logout').addEventListener('click', () => {
+      studentName = '';
+      input.value = '';
+      certSection.classList.add('hidden');
+      loginSection.classList.remove('hidden');
+    });
+
+    function toBlob(type, quality) {
+      return new Promise((resolve) => cv.toBlob(resolve, type, quality));
+    }
+
+    // Builds a one-page PDF that holds the JPEG image at the canvas size.
+    async function makePdf(jpgBlob) {
+      const data = new Uint8Array(await jpgBlob.arrayBuffer());
+      const W = cv.width;
+      const H = cv.height;
+      const pw = W * 0.75;
+      const ph = H * 0.75;
+      const enc = new TextEncoder();
+      const parts = [];
+      const offs = [];
+      let len = 0;
+      const push = (x) => {
+        const u = typeof x === 'string' ? enc.encode(x) : x;
+        parts.push(u);
+        len += u.length;
+      };
+      const obj = (n, body) => {
+        offs[n] = len;
+        push(`${n} 0 obj\n`);
+        push(body);
+        push('\nendobj\n');
+      };
+
+      push('%PDF-1.4\n');
+      obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+      obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+      obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+      offs[4] = len;
+      push(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${data.length} >>\nstream\n`);
+      push(data);
+      push('\nendstream\nendobj\n');
+      const content = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+      obj(5, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+
+      const xrefPos = len;
+      let xref = 'xref\n0 6\n0000000000 65535 f \n';
+      for (let i = 1; i <= 5; i++) {
+        xref += String(offs[i]).padStart(10, '0') + ' 00000 n \n';
+      }
+      xref += `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+      push(xref);
+      return new Blob(parts, { type: 'application/pdf' });
+    }
+
+    async function download(fmt) {
+      let blob;
+      if (fmt === 'pdf') {
+        blob = await makePdf(await toBlob('image/jpeg', 0.95));
+      } else {
+        const type = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[fmt];
+        blob = await toBlob(type, 0.95);
+      }
+      const safe = studentName.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'certificate';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `certificate-${safe}.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    document.querySelectorAll('[data-fmt]').forEach((b) => b.addEventListener('click', () => download(b.dataset.fmt)));
+  </script>
+</body>
+</html>
